@@ -22,23 +22,70 @@ let yearlyFilters = { // 평년탭용 필터
 let charts = {};
 let currentTab = 'home';
 
+// ========== 데이터 불러오기 설정 ==========
+// 사이트(github.io)와 같은 곳에서 불러옴: raw.githubusercontent.com은 회사망 보안검사로 지연·끊김이 생길 수 있음
+const LoadConfig = {
+    DB_URL: 'DB.csv',
+    DB2_URL: 'DB2.csv',
+    FETCH_TIMEOUT: 15 * 1000, // 요청 1회 최대 대기 시간 (15초)
+    FETCH_RETRIES: 2          // 실패 시 다시 시도하는 횟수
+};
+
+// 시간 제한과 재시도가 있는 fetch: 응답이 멈춰도 "데이터 로딩 중..."이 끝없이 남지 않도록 함
+async function fetchWithRetry(url, timeout = LoadConfig.FETCH_TIMEOUT, retries = LoadConfig.FETCH_RETRIES) {
+    let lastError;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeout);
+        try {
+            const response = await fetch(url, { signal: controller.signal });
+            if (!response.ok) {
+                throw new Error(`HTTP error! status: ${response.status}`);
+            }
+            return await response.text();
+        } catch (error) {
+            lastError = error.name === 'AbortError'
+                ? new Error(`${timeout / 1000}초 안에 응답 없음`)
+                : error;
+            console.warn(`불러오기 실패 (${attempt + 1}/${retries + 1}회): ${url}`, lastError.message);
+            if (attempt < retries) {
+                await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
+            }
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    throw lastError;
+}
+
+// 데이터 로드 실패 안내: 화면 위쪽에 메시지와 다시 시도 버튼 표시
+function showLoadErrorBanner() {
+    if (document.getElementById('loadErrorBanner')) return;
+    const banner = document.createElement('div');
+    banner.id = 'loadErrorBanner';
+    banner.setAttribute('role', 'alert');
+    banner.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:10000;'
+        + 'display:flex;align-items:center;gap:12px;max-width:90vw;padding:12px 16px;'
+        + 'background:#fff;border:1px solid #fcd34d;border-left:4px solid #f59e0b;border-radius:8px;'
+        + 'box-shadow:0 4px 12px rgba(0,0,0,.15);font-size:14px;color:#374151;';
+    banner.innerHTML = '<span>⚠ 데이터를 불러오지 못했습니다. 네트워크가 불안정할 수 있습니다. 잠시 후 다시 시도해 주세요.</span>'
+        + '<button type="button" style="flex-shrink:0;padding:6px 12px;border:none;border-radius:6px;'
+        + 'background:#f59e0b;color:#fff;font-size:14px;cursor:pointer;">다시 시도</button>';
+    banner.querySelector('button').addEventListener('click', () => location.reload());
+    document.body.appendChild(banner);
+}
+
 // ========== CSV 데이터 로딩 ==========
 
 async function loadCSVFromGitHub() {
     try {
-        const csvUrl = 'https://raw.githubusercontent.com/soonpark2/project1/main/DB.csv';
-        const response = await fetch(csvUrl);
-        
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        
-        const csvText = await response.text();
+        const csvText = await fetchWithRetry(LoadConfig.DB_URL);
         console.log('CSV 데이터 로드 성공:', csvText.substring(0, 200) + '...');
         parseCSV(csvText);
     } catch (error) {
         console.error('CSV 파일 로드 오류:', error);
-        showError(`GitHub에서 CSV 파일을 불러올 수 없습니다: ${error.message}`);
+        showError(`CSV 파일을 불러올 수 없습니다: ${error.message}`);
+        showLoadErrorBanner();
     }
 }
 
@@ -102,14 +149,7 @@ function parseCSV(csvText) {
 // DB2 로딩 함수 (평년탭용)
 async function loadCSV2FromGitHub() {
     try {
-        const csvUrl2 = 'https://raw.githubusercontent.com/soonpark2/project1/main/DB2.csv';
-        const response = await fetch(csvUrl2);
-        
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        
-        const csvText = await response.text();
+        const csvText = await fetchWithRetry(LoadConfig.DB2_URL);
         console.log('DB2 CSV 다운로드 완료, 크기:', csvText.length);
         
         Papa.parse(csvText, {
@@ -146,6 +186,7 @@ async function loadCSV2FromGitHub() {
     } catch (error) {
         console.error('DB2 로딩 에러:', error);
         showError('DB2 데이터를 불러올 수 없습니다.');
+        showLoadErrorBanner();
     }
 }
 
